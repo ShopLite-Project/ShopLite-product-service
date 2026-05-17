@@ -1,0 +1,164 @@
+name: CI/CD Automation
+
+on:
+  push:
+    branches:
+      - "**"
+
+env:
+  APPLICATION: shoplite-product-service
+  ENVIRONMENT: stage
+  IMAGE_NAME: shoplite-product-service
+  IMAGE_REPOSITORY: ghcr.io/marjorieechu/shoplite-product-service
+  K8S_REPO: marjorieechu/k8s-ArgoCD-deployment-project
+  K8S_MANIFEST_PATH: environments/stage/applications/shoplite/shoplite-product-service/values.yaml
+  REUSABLE_REPO: marjorieechu/reusable-shared-gh-workflows
+  REUSABLE_REF: main
+  REUSABLE_PATH: ./.reusable-actions
+
+permissions:
+  contents: read
+  packages: write
+  security-events: write
+  actions: read
+
+jobs:
+  Continue-Secret-Detection-Gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout product-service repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout reusable composite actions
+        uses: ./.github/actions/prepare-reusable-actions
+        with:
+          repository: ${{ env.REUSABLE_REPO }}
+          ref: ${{ env.REUSABLE_REF }}
+          path: ${{ env.REUSABLE_PATH }}
+
+      - name: Run Gitleaks composite action
+        uses: ./.reusable-actions/.github/actions/gitleaks
+        with:
+          scan_path: .
+          fail_on_leak: "true"
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+  Continue-Unit-Test:
+    needs: [Continue-Secret-Detection-Gitleaks]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout product-service repository
+        uses: actions/checkout@v4
+
+      - name: Checkout reusable composite actions
+        uses: ./.github/actions/prepare-reusable-actions
+        with:
+          repository: ${{ env.REUSABLE_REPO }}
+          ref: ${{ env.REUSABLE_REF }}
+          path: ${{ env.REUSABLE_PATH }}
+
+      - name: Run Node CI composite action
+        uses: ./.reusable-actions/.github/actions/node-ci
+        with:
+          node_version: "20"
+          install_command: npm ci
+          test_command: npm run test:coverage
+          build_command: npm run build
+
+  Continue-IaC-Validation-Checkov:
+    needs: [Continue-Unit-Test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout product-service repository
+        uses: actions/checkout@v4
+
+      - name: Checkout reusable composite actions
+        uses: ./.github/actions/prepare-reusable-actions
+        with:
+          repository: ${{ env.REUSABLE_REPO }}
+          ref: ${{ env.REUSABLE_REF }}
+          path: ${{ env.REUSABLE_PATH }}
+
+      - name: Run Checkov composite action
+        uses: ./.reusable-actions/.github/actions/checkov
+        with:
+          directory: .
+          framework: dockerfile
+          soft_fail: "false"
+
+  Continue-Vulnerability-Scan-Trivy:
+    needs: [Continue-IaC-Validation-Checkov]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout product-service repository
+        uses: actions/checkout@v4
+
+      - name: Checkout reusable composite actions
+        uses: ./.github/actions/prepare-reusable-actions
+        with:
+          repository: ${{ env.REUSABLE_REPO }}
+          ref: ${{ env.REUSABLE_REF }}
+          path: ${{ env.REUSABLE_PATH }}
+
+      - name: Run Trivy composite action
+        uses: ./.reusable-actions/.github/actions/trivy
+        with:
+          scan_type: fs
+          scan_path: .
+          severity: CRITICAL,HIGH
+          exit_code: "1"
+
+  Continue-Image-Build-Push:
+    needs: [Continue-Vulnerability-Scan-Trivy]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout product-service repository
+        uses: actions/checkout@v4
+
+      - name: Checkout reusable composite actions
+        uses: ./.github/actions/prepare-reusable-actions
+        with:
+          repository: ${{ env.REUSABLE_REPO }}
+          ref: ${{ env.REUSABLE_REF }}
+          path: ${{ env.REUSABLE_PATH }}
+
+      - name: Build and optionally push Docker image
+        uses: ./.reusable-actions/.github/actions/docker-build-push
+        with:
+          image_name: ghcr.io/marjorieechu/shoplite-product-service
+          dockerfile: Dockerfile
+          context: .
+          push: ${{ github.ref == 'refs/heads/main' && 'true' || 'false' }}
+          tags: |
+            stage-${{ github.sha }}
+            stage-latest
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+  Continue-K8s-Update-Image-Tag:
+    needs: [Continue-Image-Build-Push]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout reusable composite actions
+        uses: ./.github/actions/prepare-reusable-actions
+        with:
+          repository: ${{ env.REUSABLE_REPO }}
+          ref: ${{ env.REUSABLE_REF }}
+          path: ${{ env.REUSABLE_PATH }}
+
+      - name: Update deployment manifest image tag
+        uses: ./.reusable-actions/.github/actions/update-k8s-image-tag
+        with:
+          github_token: ${{ secrets.CROSS_REPO_TOKEN }}
+          target_repository: marjorieechu/k8s-ArgoCD-deployment-project
+          target_branch: main
+          manifest_path: environments/stage/applications/shoplite/shoplite-product-service/values.yaml
+          image_tag: stage-${{ github.sha }}
+          yaml_key_path: image.tag
+          commit_user_name: github-actions[bot]
+          commit_user_email: 41898282+github-actions[bot]@users.noreply.github.com
+          commit_message: "chore(shoplite-product-service): update image to stage-${{ github.sha }}"
