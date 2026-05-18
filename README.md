@@ -1,6 +1,17 @@
 # ShopLite Product Service
 
-Simple product catalog microservice for the ShopLite demo platform.
+Catalog microservice for the ShopLite demo platform.
+
+This service owns product-facing catalog data:
+
+- SKU
+- product name and description
+- category
+- product status
+- display price
+- simple stock visibility label
+
+It does not own actual stock quantity logic. That belongs later in `inventory-service`.
 
 ## Endpoints
 
@@ -8,6 +19,15 @@ Simple product catalog microservice for the ShopLite demo platform.
 - `GET /products`
 - `GET /products/:id`
 - `POST /products`
+- `PATCH /products/:id`
+
+## Current categories
+
+- `perfumes`
+- `crystals`
+- `herbal_mixes`
+- `hair_care`
+- `consultation`
 
 ## Local development
 
